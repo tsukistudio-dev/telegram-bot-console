@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://api.telegram.org; img-src data:">
+<title>Telegram bot console</title>
+<style>
+  * { box-sizing: border-box; }
+  :root {
+    color-scheme: light dark;
+    --bg: #0b0d10; --panel: #14181d; --line: #262d35; --text: #e8edf2; --dim: #8b96a3;
+    --accent: #2f9cf4; --ok: #34c77b; --bad: #ff6b6b; --soft: rgba(127,127,127,.06);
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f6f7f9; --panel: #ffffff; --line: #dfe3e8; --text: #14181d; --dim: #5b6572; --soft: rgba(20,24,29,.03); }
+  }
+  html, body { margin: 0; }
+  body {
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--text); padding: 24px 16px 64px;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; display: grid; gap: 16px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .note { color: var(--dim); font-size: 13px; margin: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  label { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin-bottom: 6px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  input[type=password], input[type=text] {
+    flex: 1 1 220px; min-width: 0; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: transparent; color: var(--text);
+    font: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;
+  }
+  input[type=text] { font-family: inherit; font-size: 14px; }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button {
+    padding: 10px 14px; border-radius: 8px; border: 1px solid transparent;
+    background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button.ghost { background: transparent; border-color: var(--line); color: var(--text); font-weight: 500; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { font-size: 13px; color: var(--dim); margin-top: 10px; min-height: 18px; }
+  #status.err { color: var(--bad); }
+  #status.ok { color: var(--ok); }
+  #bot { display: none; }
+  #bot.on { display: block; }
+  .kv { display: grid; grid-template-columns: 92px 1fr; gap: 6px 12px; margin: 0; font-size: 14px; }
+  .kv dt { color: var(--dim); }
+  .kv dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; }
+  .list-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
+  .list-head strong { font-size: 13px; }
+  #messages { display: grid; gap: 10px; }
+  .msg { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--soft); }
+  .msg.sent { border-style: dashed; }
+  .msg-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--dim); margin-bottom: 6px; }
+  .who { color: var(--text); font-weight: 600; font-size: 13px; }
+  .msg-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 10px; }
+  .reply { display: flex; gap: 8px; }
+  .empty { color: var(--dim); font-size: 13px; margin: 0; }
+  .foot { color: var(--dim); font-size: 12px; margin: 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Telegram bot console</h1>
+    <p class="note">The token stays in this tab's memory. It is never stored, never put in the URL, never logged, and only ever sent to api.telegram.org.</p>
+  </header>
+
+  <section class="card">
+    <form id="connect-form" autocomplete="off">
+      <label for="token">Bot token</label>
+      <div class="row">
+        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AA..." aria-describedby="status">
+        <button id="connect" type="submit">Connect</button>
+        <button id="forget" class="ghost" type="button" hidden>Forget token</button>
+      </div>
+    </form>
+    <div id="status" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="card" id="bot">
+    <dl class="kv">
+      <dt>Username</dt><dd id="bot-username">-</dd>
+      <dt>Name</dt><dd id="bot-name">-</dd>
+      <dt>Bot id</dt><dd id="bot-id">-</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <div class="list-head">
+      <strong>Incoming messages</strong>
+      <span class="foot" id="count">0 messages</span>
+    </div>
+    <div id="messages"><p class="empty">Connect a bot to start listening.</p></div>
+  </section>
+
+  <p class="foot">getUpdates long-polls while this tab is open. If the bot has a webhook set, Telegram refuses getUpdates (409) until the webhook is removed.</p>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var API = 'https://api.telegram.org';
+  var token = null;            // memory only, never persisted
+  var polling = false;
+  var offset = 0;
+  var seen = new Set();
+  var shown = 0;
+  var abort = null;
+
+  var statusEl = document.getElementById('status');
+  var listEl = document.getElementById('messages');
+  var countEl = document.getElementById('count');
+  var botEl = document.getElementById('bot');
+  var forgetBtn = document.getElementById('forget');
+  var tokenInput = document.getElementById('token');
+  var connectBtn = document.getElementById('connect');
+
+  function setStatus(text, kind) {
+    statusEl.textContent = text || '';
+    statusEl.className = kind || '';
+  }
+
+  // Keep any token-shaped string out of anything this page displays.
+  function safe(text) {
+    var s = String(text == null ? '' : text);
+    if (token) s = s.split(token).join('[token]');
+    return s.replace(/\b\d{6,12}:[A-Za-z0-9_-]{20,}\b/g, '[token]');
+  }
+
+  function apiUrl(method, query) {
+    return API + '/bot' + token + '/' + method + (query ? '?' + query : '');
+  }
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  async function call(method, opts) {
+    opts = opts || {};
+    var init = { method: 'GET', cache: 'no-store', referrerPolicy: 'no-referrer' };
+    if (opts.signal) init.signal = opts.signal;
+    if (opts.payload) {
+      init.method = 'POST';
+      init.headers = { 'Content-Type': 'application/json' };
+      init.body = JSON.stringify(opts.payload);
+    }
+    var res = await fetch(apiUrl(method, opts.query), init);
+    var data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!data) throw new Error('Telegram sent a non-JSON reply (HTTP ' + res.status + ').');
+    if (!data.ok) throw new Error(safe(data.description || ('Telegram error ' + res.status)));
+    return data.result;
+  }
+
+  function addMessage(msg, sentByUs) {
+    var chat = msg.chat || {};
+    var key = msg.message_id + ':' + chat.id;
+    if (!sentByUs) {
+      if (seen.has(key)) return;
+      seen.add(key);
+    }
+
+    var placeholder = listEl.querySelector('.empty');
+    if (placeholder) placeholder.remove();
+
+    var from = msg.from || {};
+    var name = [from.first_name, from.last_name].filter(Boolean).join(' ') ||
+      chat.title || chat.username || 'unknown sender';
+
+    var row = document.createElement('div');
+    row.className = 'msg' + (sentByUs ? ' sent' : '');
+
+    var head = document.createElement('div');
+    head.className = 'msg-head';
+    var who = document.createElement('span');
+    who.className = 'who';
+    who.textContent = (sentByUs ? 'You to chat_id ' + chat.id : name) + (from.username ? ' @' + from.username : '');
+    var meta = document.createElement('span');
+    meta.textContent = (sentByUs ? '' : 'chat_id ' + chat.id + ' - ') +
+      new Date((msg.date || 0) * 1000).toLocaleTimeString();
+    head.appendChild(who);
+    head.appendChild(meta);
+
+    var body = document.createElement('p');
+    body.className = 'msg-text';
+    body.textContent = msg.text || '(no text)';
+
+    var reply = document.createElement('form');
+    reply.className = 'reply';
+    reply.autocomplete = 'off';
+    var input = document.createElement('input');
+    input.type = 'text';
+    input.autocomplete = 'off';
+    input.placeholder = 'Reply to chat_id ' + chat.id + '...';
+    var send = document.createElement('button');
+    send.type = 'submit';
+    send.textContent = 'Send';
+    reply.appendChild(input);
+    reply.appendChild(send);
+
+    reply.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      var text = input.value.trim();
+      if (!text) return;
+      send.disabled = true;
+      try {
+        var sent = await call('sendMessage', { payload: { chat_id: chat.id, text: text } });
+        input.value = '';
+        addMessage(sent, true);
+        setStatus('sendMessage OK - delivered to chat_id ' + chat.id + '.', 'ok');
+      } catch (err) {
+        setStatus('sendMessage failed: ' + safe(err.message), 'err');
+      } finally {
+        send.disabled = false;
+      }
+    });
+
+    row.appendChild(head);
+    row.appendChild(body);
+    row.appendChild(reply);
+    listEl.appendChild(row);
+
+    shown += 1;
+    countEl.textContent = shown + (shown === 1 ? ' message' : ' messages');
+    row.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    abort = new AbortController();
+    var query = 'timeout=25&offset=' + offset + '&allowed_updates=' + encodeURIComponent('["message"]');
+
+    while (polling && token) {
+      try {
+        var updates = await call('getUpdates', { query: query, signal: abort.signal });
+        for (var i = 0; i < updates.length; i++) {
+          var u = updates[i];
+          offset = u.update_id + 1;
+          if (u.message) addMessage(u.message, false);
+        }
+        query = 'timeout=25&offset=' + offset + '&allowed_updates=' + encodeURIComponent('["message"]');
+        setStatus('Listening. getUpdates checked at ' + new Date().toLocaleTimeString() + '.', 'ok');
+      } catch (err) {
+        if (!polling) break;
+        var message = safe(err.message);
+        setStatus('getUpdates failed: ' + message, 'err');
+        if (/409|webhook/i.test(message)) { polling = false; break; }
+        await sleep(3000);
+      }
+    }
+    polling = false;
+  }
+
+  async function connect() {
+    var value = tokenInput.value.trim();
+    if (!value) { setStatus('Paste a bot token first.', 'err'); return; }
+    connectBtn.disabled = true;
+    setStatus('Calling getMe...');
+    token = value;
+    tokenInput.value = '';
+    try {
+      var me = await call('getMe');
+      document.getElementById('bot-username').textContent = me.username ? '@' + me.username : '-';
+      document.getElementById('bot-name').textContent = me.first_name || '-';
+      document.getElementById('bot-id').textContent = me.id;
+      botEl.classList.add('on');
+      forgetBtn.hidden = false;
+      setStatus('getMe OK - connected as @' + (me.username || me.first_name) + '. Listening for updates...', 'ok');
+      poll();
+    } catch (err) {
+      var message = safe(err.message);
+      token = null;
+      setStatus('getMe failed: ' + message, 'err');
+    } finally {
+      connectBtn.disabled = false;
+    }
+  }
+
+  function forget() {
+    polling = false;
+    if (abort) abort.abort();
+    token = null;
+    offset = 0;
+    seen = new Set();
+    shown = 0;
+    botEl.classList.remove('on');
+    forgetBtn.hidden = true;
+    document.getElementById('bot-username').textContent = '-';
+    document.getElementById('bot-name').textContent = '-';
+    document.getElementById('bot-id').textContent = '-';
+    listEl.innerHTML = '<p class="empty">Connect a bot to start listening.</p>';
+    countEl.textContent = '0 messages';
+    tokenInput.value = '';
+    setStatus('Token cleared from this tab.', '');
+  }
+
+  document.getElementById('connect-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    connect();
+  });
+  forgetBtn.addEventListener('click', forget);
+})();
+</script>
+</body>
+</html>
