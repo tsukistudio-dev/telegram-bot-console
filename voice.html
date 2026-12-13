@@ -704,8 +704,19 @@
   async function answerMessage(chatId, replyTo, payload) {
     var vp = voicePayload(payload);
     if (vp) {
-      var r = await speakTo(chatId, vp, replyTo);
-      return { kind: r.kind, message_id: r.message_id, voice: true, geminiMs: r.geminiMs, sendMs: r.sendMs };
+      try {
+        var r = await speakTo(chatId, vp, replyTo);
+        return { kind: r.kind, message_id: r.message_id, voice: true, geminiMs: r.geminiMs, sendMs: r.sendMs };
+      } catch (e) {
+        var msg = String(e.message || '');
+        var quota = msg.indexOf('429') !== -1 || msg.toLowerCase().indexOf('rate limit') !== -1;
+        var line = quota
+          ? 'الصوت مش متاح دلوقتي لأن حصة جوجل المجانية خلصت النهاردة. النص اللي طلبته: ' + vp
+          : 'مش قادر أبعت الصوت دلوقتي. النص اللي طلبته: ' + vp;
+        log('voice failed, sending the text instead: ' + msg.slice(0, 160));
+        var tf = await replyText(chatId, replyTo, line);
+        return { kind: 'text', message_id: tf.message_id, voice: false, model: quota ? 'voice-quota-fallback' : 'voice-error-fallback', text: line };
+      }
     }
     var model = 'gemini';
     var body;
