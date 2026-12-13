@@ -724,7 +724,10 @@
 
   async function handleUpdate(u, tag, budget) {
     var m = u.message || u.channel_post || u.edited_message;
-    if (!m || !m.chat) return;
+    if (!m || !m.chat) {
+      log(tag + 'update ' + u.update_id + ' carries no chat message: ' + Object.keys(u).filter(function (k) { return k !== 'update_id'; }).join(',') + ' (left unanswered on purpose)');
+      return;
+    }
     var from = m.from || {};
     var who = (from.username ? '@' + from.username : (from.first_name || 'unknown')) + ' (id ' + (from.id || '?') + (from.is_bot ? ', bot' : '') + ')';
     var age = Math.round(Date.now() / 1000 - (m.date || 0));
