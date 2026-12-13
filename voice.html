@@ -641,9 +641,14 @@
     if (keys.length > 800) keys.slice(0, 200).forEach(function (k) { delete answered[k]; });
   }
 
-  var VOICE_RE = /(صوت|بصوت|صوتي|سمّعني|سمعني|voice|audio)/i;
-
-  function wantsVoice(text) { return VOICE_RE.test(String(text || '')); }
+  // Voice only on an explicit marker: "صوت:" or "voice:" at the start of the payload.
+  function voicePayload(text) {
+    var t = String(text || '').trim();
+    var m = t.match(/^(?:صوت|voice)\s*[:：]\s*([\s\S]*)$/i);
+    if (!m) return null;
+    var rest = m[1].trim();
+    return rest || null;
+  }
 
   async function replyText(chatId, replyTo, text) {
     var sent = await tg('sendMessage', {
@@ -680,8 +685,9 @@
 
   // Text by default, voice only when the message asks for it.
   async function answerMessage(chatId, replyTo, payload) {
-    if (wantsVoice(payload)) {
-      var r = await speakTo(chatId, payload, replyTo);
+    var vp = voicePayload(payload);
+    if (vp) {
+      var r = await speakTo(chatId, vp, replyTo);
       return { kind: r.kind, message_id: r.message_id, voice: true, geminiMs: r.geminiMs, sendMs: r.sendMs };
     }
     var model = 'gemini';
@@ -713,7 +719,7 @@
       if (!(allowBots[bkey] || allowBots[String(from.id)])) { log('skip, bot not on the allowlist'); return; }
       var now = Date.now();
       if (lastBotReply[bkey] && now - lastBotReply[bkey] < 15000) { log('skip, answered this bot less than 15s ago'); return; }
-      var bspoken = txt.replace(new RegExp('@' + (botUser || 'x'), 'ig'), '').trim();
+      var bspoken = txt.replace(new RegExp('@' + (botUser || 'x'), 'ig'), '').replace(/^\s*\/task\b/i, '').trim();
       if (!bspoken) { log('skip, empty text'); return; }
       if (budget.left <= 0) { log('skip, backlog reply cap reached'); return; }
       budget.left--;
@@ -732,7 +738,7 @@
     if (!txt) { log('skip, not text'); return; }
     var uname = botUser || '';
     if (!uname || txt.toLowerCase().indexOf('@' + uname) === -1) { log('skip, no mention'); return; }
-    var spoken = txt.replace(new RegExp('@' + uname, 'ig'), '').trim();
+    var spoken = txt.replace(new RegExp('@' + uname, 'ig'), '').replace(/^\s*\/task\b/i, '').trim();
     if (!spoken) { log('skip, mention only'); return; }
     if (budget.left <= 0) { log('skip, backlog reply cap reached'); return; }
     budget.left--;
