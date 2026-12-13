@@ -152,6 +152,21 @@
 
   <section class="card">
     <div class="list-head">
+      <strong>Or send an audio file you already have</strong>
+    </div>
+    <p class="note">Sends the file to the chat id above. OGG/Opus goes as a voice note, anything else as an audio file.</p>
+    <div class="row">
+      <input id="file" type="file" accept="audio/*,.ogg,.oga,.opus,.mp3,.wav,.m4a">
+    </div>
+    <div class="row">
+      <button id="sendfilevoice">Send file as voice note</button>
+      <button id="sendfileaudio" class="ghost">Send file as audio</button>
+    </div>
+    <div id="file-status" class="status"></div>
+  </section>
+
+  <section class="card">
+    <div class="list-head">
       <strong>Auto reply while this tab is open</strong>
     </div>
     <p class="note">Every text message that reaches the bot gets an Egyptian voice reply in the same chat. Messages from bots are ignored. Nothing runs after you close the tab.</p>
@@ -437,6 +452,32 @@
     }
   }
 
+  async function sendFile(method) {
+    if (!token) { setStatus($('file-status'), 'err', 'Connect the bot first.'); return; }
+    var chat = $('chatid').value.trim();
+    if (!chat) { setStatus($('file-status'), 'err', 'Set a chat id.'); return; }
+    var f = $('file').files && $('file').files[0];
+    if (!f) { setStatus($('file-status'), 'err', 'Choose an audio file first.'); return; }
+    setStatus($('file-status'), '', 'Uploading ' + f.name + ' (' + f.size + ' bytes) as ' + (method === 'sendVoice' ? 'a voice note' : 'an audio file') + '...');
+    var fd = new FormData();
+    fd.append('chat_id', chat);
+    fd.append(method === 'sendVoice' ? 'voice' : 'audio', f, f.name);
+    if ($('replyto').value.trim()) fd.append('reply_to_message_id', $('replyto').value.trim());
+    var res, data;
+    try {
+      res = await fetch(TG + token + '/' + method, { method: 'POST', body: fd, cache: 'no-store' });
+    } catch (e) {
+      setStatus($('file-status'), 'err', 'Could not reach api.telegram.org: ' + e.message);
+      return;
+    }
+    try { data = await res.json(); } catch (e) { setStatus($('file-status'), 'err', method + ' HTTP ' + res.status + ' with a non-JSON reply'); return; }
+    if (!data.ok) { setStatus($('file-status'), 'err', method + ': ' + (data.description || 'failed') + (data.error_code ? ' (' + data.error_code + ')' : '')); return; }
+    var r = data.result;
+    setStatus($('file-status'), 'ok', 'Sent as ' + (r.voice ? 'voice note' : 'audio file') + ', message_id ' + r.message_id + ' in ' + r.chat.id +
+      (r.voice && r.voice.duration ? ' - duration ' + r.voice.duration + 's' : '') +
+      (r.audio && r.audio.duration ? ' - duration ' + r.audio.duration + 's' : ''));
+  }
+
   async function sendText() {
     if (!token) { setStatus($('audio-status'), 'err', 'Connect the bot first.'); return; }
     var chat = $('chatid').value.trim();
@@ -532,6 +573,8 @@
   $('checkg').addEventListener('click', checkGemini);
   $('speak').addEventListener('click', function () { ensureAudioCtx(); speakAndSend(); });
   $('sendtext').addEventListener('click', sendText);
+  $('sendfilevoice').addEventListener('click', function () { sendFile('sendVoice'); });
+  $('sendfileaudio').addEventListener('click', function () { sendFile('sendAudio'); });
   $('token').addEventListener('keydown', function (e) { if (e.key === 'Enter') connect(); });
   $('gkey').addEventListener('keydown', function (e) { if (e.key === 'Enter') checkGemini(); });
   $('auto').addEventListener('change', function () {
