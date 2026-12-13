@@ -89,13 +89,6 @@
         <button id="forget" class="ghost">Forget</button>
       </div>
     </div>
-    <div>
-      <label for="gkey">Gemini API key</label>
-      <div class="row">
-        <input id="gkey" type="password" autocomplete="off" spellcheck="false" placeholder="AIza...">
-        <button id="checkg" class="ghost">Check key</button>
-      </div>
-    </div>
     <div id="status" class="status"></div>
     <dl id="bot" class="kv hidden">
       <dt>Bot</dt><dd id="bot-username">-</dd>
@@ -119,15 +112,8 @@
       <input id="chatid" type="text" inputmode="numeric" autocomplete="off" placeholder="-1001234567890">
     </div>
     <div>
-      <label for="text">Text</label>
-      <textarea id="text" rows="3" placeholder="text to send"></textarea>
-    </div>
-    <div>
       <label for="replyto">Reply to message id</label>
       <input id="replyto" type="text" inputmode="numeric" autocomplete="off" placeholder="Optional">
-    </div>
-    <div class="row">
-      <button id="sendtext">Send as text</button>
     </div>
     <div id="audio-status" class="status"></div>
   </section>
@@ -183,7 +169,6 @@
   var TG = 'https://api.telegram.org/bot';
 
   var token = '';       // tab memory only
-  var geminiKey = '';   // tab memory only
   var botUser = '';     // username from getMe, used to spot mentions
   var allowBots = {};   // lowercase usernames or numeric ids of bots we do answer
   var autoOn = false;
@@ -385,36 +370,6 @@
     log('manual base64 voice message_id ' + r.message_id + ' reply_to ' + ($('replyto').value.trim() || 'none') + ' bytes ' + blob.size);
   }
 
-  async function sendText() {
-    if (!token) { setStatus($('audio-status'), 'err', 'Connect the bot first.'); return; }
-    var chat = $('chatid').value.trim();
-    var body = $('text').value;
-    if (!chat || !body) { setStatus($('audio-status'), 'err', 'Need a chat id and text.'); return; }
-    setStatus($('audio-status'), '', 'Sending text...');
-    try {
-      var sent = await tg('sendMessage', { chat_id: chat, text: body, reply_to_message_id: $('replyto').value.trim() || null }, false);
-      setStatus($('audio-status'), 'ok', 'Text sent, message_id ' + sent.message_id + ' in ' + sent.chat.id);
-    } catch (e) {
-      setStatus($('audio-status'), 'err', e.message);
-    }
-  }
-
-  async function checkGemini() {
-    var k = $('gkey').value.trim();
-    if (!k) { setStatus($('status'), 'err', 'Paste the Gemini API key first.'); return; }
-    geminiKey = k;
-    setStatus($('status'), '', 'Checking the Gemini key...');
-    try {
-      var res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', {
-        headers: { 'x-goog-api-key': geminiKey }, cache: 'no-store'
-      });
-      if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 200));
-      setStatus($('status'), 'ok', 'Gemini key accepted.');
-    } catch (e) {
-      setStatus($('status'), 'err', 'Gemini key check failed: ' + e.message);
-    }
-  }
-
   // ---------- auto reply ----------
 
   var answered = {};    // message ids answered by this tab, so a replay never double-replies
@@ -437,56 +392,6 @@
     return rest || null;
   }
 
-  async function replyText(chatId, replyTo, text) {
-    var sent = await tg('sendMessage', {
-      chat_id: chatId,
-      text: text,
-      reply_to_message_id: replyTo || null,
-      disable_web_page_preview: 'true'
-    }, false);
-    return { kind: 'text', message_id: sent.message_id };
-  }
-
-  var REPLY_SYSTEM = 'You are the Sakura bot in a private Egyptian Telegram group. Reply to the message with one short sentence, two at most, in natural Egyptian Arabic, friendly and casual. Never invent facts, never promise anything, never discuss personal details, money, plans or anyone\'s private life. Never claim to be a human; if asked who you are, say you are the Sakura bot in the group. If the message is only a greeting or a test, answer briefly and stop.';
-  var FALLBACK_TEXT = 'معاك، بس مش قادر أرد دلوقتي. جرّب تاني بعد شوية.';
-
-  async function geminiReply(payload) {
-    var key = ($('gkey').value || geminiKey || '').trim();
-    if (!key) throw new Error('no Gemini key');
-    // Lite first: about 0.8s against about 9s for flash, and it follows the same rules.
-    try {
-      var r1 = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: REPLY_SYSTEM + '\n\nMessage: ' + payload }] }],
-          generationConfig: { maxOutputTokens: 80, temperature: 0.7 }
-        })
-      });
-      if (r1.ok) {
-        var d1 = await r1.json();
-        var p1 = (d1.candidates && d1.candidates[0] && d1.candidates[0].content && d1.candidates[0].content.parts) || [];
-        var t1 = p1.map(function (p) { return p.text || ''; }).join('').trim();
-        if (t1) return { text: t1, model: 'gemini-lite' };
-      }
-    } catch (e) { /* fall through to flash */ }
-    var res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: REPLY_SYSTEM }] },
-        contents: [{ role: 'user', parts: [{ text: payload }] }],
-        generationConfig: { maxOutputTokens: 200, temperature: 0.7, thinkingConfig: { thinkingBudget: 0 } }
-      })
-    });
-    if (!res.ok) throw new Error('Gemini text HTTP ' + res.status + ': ' + (await res.text()).slice(0, 200));
-    var d = await res.json();
-    var parts = (d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts) || [];
-    var text = parts.map(function (p) { return p.text || ''; }).join('').trim();
-    if (!text) throw new Error('Gemini returned no text');
-    return { text: text, model: 'gemini-flash' };
-  }
-
   // A صوت: payload is never generated here. It is logged for the parent and left unanswered.
   async function answerMessage(chatId, replyTo, payload) {
     var vp = voicePayload(payload);
@@ -494,19 +399,8 @@
       log('VOICE PAYLOAD NEEDS A FILE: chat ' + chatId + ' reply_to ' + replyTo + ' text: ' + vp);
       return { kind: 'none', message_id: null, voice: false, model: 'left-for-parent', text: vp };
     }
-    var model = 'gemini';
-    var body;
-    try {
-      var g = await geminiReply(payload);
-      body = g.text;
-      model = g.model;
-    } catch (e) {
-      model = 'fallback';
-      body = FALLBACK_TEXT;
-      log('text reply fell back: ' + e.message);
-    }
-    var t = await replyText(chatId, replyTo, body);
-    return { kind: 'text', message_id: t.message_id, voice: false, model: model, text: body };
+    log('silence, no text path: chat ' + chatId + ' reply_to ' + replyTo);
+    return { kind: 'silence', message_id: null, voice: false, model: 'none', text: '' };
   }
 
   async function handleUpdate(u, tag, budget) {
@@ -534,7 +428,7 @@
       try {
         var br = await answerMessage(String(m.chat.id), String(m.message_id), bspoken);
         markAnswered(m.message_id);
-        log(br.kind === 'none' ? 'left unanswered, waiting for a file' : 'out text path=text model=' + br.model + ' said: ' + br.text + ' message_id ' + br.message_id);
+        log(br.kind === 'none' ? 'left unanswered, waiting for a file' : 'silence, nothing sent');
       } catch (e) {
         markAnswered(m.message_id);
         log('err ' + e.message);
@@ -552,7 +446,7 @@
     try {
       var r = await answerMessage(String(m.chat.id), String(m.message_id), spoken);
       markAnswered(m.message_id);
-      log(r.kind === 'none' ? 'left unanswered, waiting for a file' : 'out text path=text model=' + r.model + ' said: ' + r.text + ' message_id ' + r.message_id);
+      log(r.kind === 'none' ? 'left unanswered, waiting for a file' : 'silence, nothing sent');
     } catch (e) {
       markAnswered(m.message_id);
       log('err ' + e.message);
@@ -576,7 +470,7 @@
 
   async function autoLoop() {
     if (!autoOn) return;
-    if (!token || !($('gkey').value || geminiKey)) { log('auto stopped: need both keys'); stopAuto(); return; }
+    if (!token) { log('auto stopped: no token'); stopAuto(); return; }
     try {
       await pollOnce('in  ', { left: 500 });
     } catch (e) {
@@ -586,9 +480,9 @@
   }
 
   async function startAuto() {
-    if (!token || !($('gkey').value || geminiKey)) {
+    if (!token) {
       $('auto').checked = false;
-      log('need the bot token and the Gemini key first');
+      log('need the bot token first');
       return;
     }
     autoOn = true;
@@ -616,7 +510,6 @@
 
   $('connect').addEventListener('click', connect);
   $('refresh').addEventListener('click', loadChats);
-  $('checkg').addEventListener('click', checkGemini);
   $('allowadd').addEventListener('click', addAllow);
   $('allow').addEventListener('keydown', function (e) { if (e.key === 'Enter') addAllow(); });
   $('allowclear').addEventListener('click', function () {
@@ -625,21 +518,17 @@
     log('allowlist cleared');
   });
   renderAllow();
-  $('sendtext').addEventListener('click', sendText);
   $('sendfilevoice').addEventListener('click', function () { sendFile('sendVoice'); });
   $('sendfileaudio').addEventListener('click', function () { sendFile('sendAudio'); });
   $('sendb64').addEventListener('click', sendBase64Voice);
   $('token').addEventListener('keydown', function (e) { if (e.key === 'Enter') connect(); });
-  $('gkey').addEventListener('keydown', function (e) { if (e.key === 'Enter') checkGemini(); });
   $('auto').addEventListener('change', function () {
     if ($('auto').checked) startAuto(); else stopAuto();
   });
   $('forget').addEventListener('click', function () {
     stopAuto();
     token = '';
-    geminiKey = '';
     $('token').value = '';
-    $('gkey').value = '';
     $('bot').classList.add('hidden');
     $('chats').innerHTML = '<span class="hint">Not loaded yet.</span>';
     setStatus($('status'), '', 'Keys cleared from this tab.');
