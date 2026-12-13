@@ -632,7 +632,7 @@
 
   var answered = {};    // message ids answered by this tab, so a replay never double-replies
   var nextOffset = null; // first update id we have not handled yet
-  var BACKLOG_CAP = 10;
+  var BACKLOG_CAP = 200;
 
   function markAnswered(id) {
     if (!id) return;
@@ -790,7 +790,7 @@
     if (!autoOn) return;
     if (!token || !($('gkey').value || geminiKey)) { log('auto stopped: need both keys'); stopAuto(); return; }
     try {
-      await pollOnce('in  ', { left: 5 });
+      await pollOnce('in  ', { left: 500 });
     } catch (e) {
       log('poll err ' + e.message);
     }
