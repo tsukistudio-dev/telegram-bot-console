@@ -242,7 +242,7 @@
     if (!data.ok) {
       var m = data.description || 'request failed';
       if (data.error_code) m += ' (' + data.error_code + ')';
-      if (data.error_code === 409) m += ' - the bot has a webhook set, so getUpdates is refused until it is removed';
+      if (data.error_code === 409) m += method === 'getUpdates' ? ' - 409 on getUpdates: another poller or a webhook is consuming this bot' : ' - 409 conflict';
       throw new Error(m);
     }
     return data.result;
