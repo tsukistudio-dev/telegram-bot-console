@@ -169,17 +169,8 @@
       <div class="row" style="margin-top:8px">
         <button id="sendb64">Send pasted base64 as voice</button>
       </div>
-      <p class="hint">Decoded in the page and uploaded straight to Telegram as multipart. No URL, no Gemini.</p>
+      <p class="hint">Decoded in the page and uploaded straight to Telegram as multipart. No URL, no audio generation.</p>
       <div id="b64-status" class="status"></div>
-    </div>
-    <div style="margin-top:10px">
-      <label for="voiceurl">Hosted OGG/Opus link</label>
-      <div class="row">
-        <input id="voiceurl" type="text" autocomplete="off" placeholder="https://.../clip.ogg">
-        <button id="sendurl">Send hosted link as voice note</button>
-      </div>
-      <p class="hint">Telegram fetches the file itself, so the link must be public and end in .ogg. No audio is generated here.</p>
-      <div id="url-status" class="status"></div>
     </div>
   </section>
 
@@ -652,28 +643,6 @@
     log('manual base64 voice message_id ' + r.message_id + ' reply_to ' + ($('replyto').value.trim() || 'none') + ' bytes ' + blob.size);
   }
 
-  async function sendHostedVoice() {
-    if (!token) { setStatus($('url-status'), 'err', 'Connect the bot first.'); return; }
-    var chat = $('chatid').value.trim();
-    if (!chat) { setStatus($('url-status'), 'err', 'Set a chat id.'); return; }
-    var url = $('voiceurl').value.trim();
-    if (!/^https:\/\//i.test(url)) { setStatus($('url-status'), 'err', 'Paste an https link to the .ogg file.'); return; }
-    setStatus($('url-status'), '', 'Asking Telegram to fetch and post the file...');
-    try {
-      var sent = await tg('sendVoice', {
-        chat_id: chat,
-        voice: url,
-        reply_to_message_id: $('replyto').value.trim() || null
-      }, false);
-      var v = sent.voice || {};
-      setStatus($('url-status'), 'ok', 'Sent hosted voice, message_id ' + sent.message_id + ' in ' + sent.chat.id +
-        (v.duration ? ' - duration ' + v.duration + 's' : '') + (v.mime_type ? ' - ' + v.mime_type : ''));
-      log('manual hosted voice message_id ' + sent.message_id + ' reply_to ' + ($('replyto').value.trim() || 'none'));
-    } catch (e) {
-      setStatus($('url-status'), 'err', e.message);
-    }
-  }
-
   async function sendText() {
     if (!token) { setStatus($('audio-status'), 'err', 'Connect the bot first.'); return; }
     var chat = $('chatid').value.trim();
@@ -786,10 +755,8 @@
       } catch (e) {
         var msg = String(e.message || '');
         var quota = msg.indexOf('429') !== -1 || msg.toLowerCase().indexOf('rate limit') !== -1;
-        var line = quota
-          ? 'الصوت مش متاح دلوقتي لأن حصة جوجل المجانية خلصت النهاردة. النص اللي طلبته: ' + vp
-          : 'مش قادر أبعت الصوت دلوقتي. النص اللي طلبته: ' + vp;
-        log('voice failed, sending the text instead: ' + msg.slice(0, 160));
+        var line = 'مش قادر أبعت صوت دلوقتي، خد النص:\n' + vp;
+        log('voice failed, sending the text instead: ' + msg.slice(0, 200));
         var tf = await replyText(chatId, replyTo, line);
         return { kind: 'text', message_id: tf.message_id, voice: false, model: quota ? 'voice-quota-fallback' : 'voice-error-fallback', text: line };
       }
@@ -932,7 +899,6 @@
   $('sendtext').addEventListener('click', sendText);
   $('sendfilevoice').addEventListener('click', function () { sendFile('sendVoice'); });
   $('sendfileaudio').addEventListener('click', function () { sendFile('sendAudio'); });
-  $('sendurl').addEventListener('click', sendHostedVoice);
   $('sendb64').addEventListener('click', sendBase64Voice);
   $('token').addEventListener('keydown', function (e) { if (e.key === 'Enter') connect(); });
   $('gkey').addEventListener('keydown', function (e) { if (e.key === 'Enter') checkGemini(); });
