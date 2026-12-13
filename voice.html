@@ -171,6 +171,16 @@
     </div>
     <p class="note">Only messages that mention the bot by name get a reply, and messages from bots are ignored. Nothing runs after you close the tab.</p>
     <label class="switch"><input id="auto" type="checkbox"> Reply automatically when the bot is mentioned</label>
+    <div>
+      <label for="allow">Allowed bot accounts</label>
+      <div class="row">
+        <input id="allow" type="text" autocomplete="off" placeholder="@her_username or numeric id">
+        <button id="allowadd" class="ghost">Allow this bot</button>
+        <button id="allowclear" class="ghost">Clear</button>
+      </div>
+      <p class="hint">A bot is answered only if it is on this list, and it is answered even without a mention. Every other bot stays ignored, so two bots cannot loop unattended. People still need to mention the bot by name.</p>
+      <p class="hint" id="allowlist">Allowlist: empty</p>
+    </div>
     <pre id="log" class="log">idle</pre>
   </section>
 </div>
@@ -186,6 +196,8 @@
   var token = '';       // tab memory only
   var geminiKey = '';   // tab memory only
   var botUser = '';     // username from getMe, used to spot mentions
+  var allowBots = {};   // lowercase usernames or numeric ids of bots we do answer
+  var lastBotReply = {}; // bot key -> timestamp, loop brake
   var autoOn = false;
   var autoTimer = null;
   var offset = null;
@@ -234,6 +246,22 @@
       throw new Error(m);
     }
     return data.result;
+  }
+
+  function renderAllow() {
+    var keys = Object.keys(allowBots);
+    $('allowlist').textContent = keys.length ? 'Allowlist: ' + keys.join(', ') : 'Allowlist: empty';
+  }
+
+  function addAllow() {
+    var v = $('allow').value.trim();
+    if (!v) return;
+    v.split(/[,\s]+/).forEach(function (t) {
+      if (t) allowBots[t.replace(/^@/, '').toLowerCase()] = true;
+    });
+    $('allow').value = '';
+    renderAllow();
+    log('allowlist now: ' + Object.keys(allowBots).join(', '));
   }
 
   function chatTitle(c) {
@@ -613,10 +641,31 @@
         var m = u.message;
         if (!m || !m.text) continue;
         if (m.from && m.from.is_bot) {
-          log('skip, bot message from ' + ((m.from.username ? '@' + m.from.username : '') || m.from.first_name || 'bot') + ' message_id ' + m.message_id);
+          var bname = (m.from.username ? '@' + m.from.username : '') || m.from.first_name || 'bot';
+          log('in  bot ' + bname + ' (id ' + m.from.id + ') chat ' + m.chat.id + ': ' + String(m.text || '').slice(0, 80));
+          var bkey = (m.from.username || '').toLowerCase();
+          var allowed = allowBots[bkey] || allowBots[String(m.from.id)];
+          if (!allowed) { log('skip, bot not on the allowlist'); continue; }
+          var now = Date.now();
+          if (lastBotReply[bkey] && now - lastBotReply[bkey] < 15000) {
+            log('skip, answered this bot less than 15s ago');
+            continue;
+          }
+          var bspoken = String(m.text || '').replace(new RegExp('@' + (botUser || 'x'), 'ig'), '').trim();
+          if (!bspoken) { log('skip, empty text'); continue; }
+          busy = true;
+          try {
+            var br = await speakTo(String(m.chat.id), bspoken, String(m.message_id));
+            lastBotReply[bkey] = Date.now();
+            log('out ' + br.kind + ' message_id ' + br.message_id + ' in ' + br.geminiMs + 'ms gemini + ' + br.sendMs + 'ms send');
+          } catch (e) {
+            log('err ' + e.message);
+          }
+          busy = false;
           continue;
         }
         var txt = m.text;
+        log('in  ' + ((m.from && (m.from.username ? '@' + m.from.username : m.from.first_name)) || 'unknown') + ' (id ' + (m.from ? m.from.id : '?') + ') chat ' + m.chat.id + ': ' + txt.slice(0, 80));
         var uname = botUser || '';
         if (!uname || txt.toLowerCase().indexOf('@' + uname) === -1) {
           log('skip, no mention: ' + txt.slice(0, 60));
@@ -696,6 +745,14 @@
   $('refresh').addEventListener('click', loadChats);
   $('checkg').addEventListener('click', checkGemini);
   $('speak').addEventListener('click', function () { ensureAudioCtx(); speakAndSend(); });
+  $('allowadd').addEventListener('click', addAllow);
+  $('allow').addEventListener('keydown', function (e) { if (e.key === 'Enter') addAllow(); });
+  $('allowclear').addEventListener('click', function () {
+    allowBots = {};
+    renderAllow();
+    log('allowlist cleared');
+  });
+  renderAllow();
   $('sendtext').addEventListener('click', sendText);
   $('sendfilevoice').addEventListener('click', function () { sendFile('sendVoice'); });
   $('sendfileaudio').addEventListener('click', function () { sendFile('sendAudio'); });
