@@ -114,38 +114,20 @@
   </section>
 
   <section class="card">
-    <div class="grid2">
-      <div>
-        <label for="voice">Voice</label>
-        <select id="voice">
-          <option value="Algenib" selected>Algenib (gravelly, male)</option>
-          <option value="Charon">Charon (informative, male)</option>
-          <option value="Sadaltager">Sadaltager (knowledgeable, male)</option>
-          <option value="Zubenelgenubi">Zubenelgenubi (casual, male)</option>
-          <option value="Sulafat">Sulafat (warm, female)</option>
-          <option value="Callirrhoe">Callirrhoe (easy-going, female)</option>
-        </select>
-      </div>
-      <div>
-        <label for="chatid">Chat id</label>
-        <input id="chatid" type="text" inputmode="numeric" autocomplete="off" placeholder="-1001234567890">
-      </div>
-    </div>
     <div>
-      <label for="style">Delivery style</label>
-      <input id="style" type="text" autocomplete="off" value="Natural Egyptian Arabic (Cairo) delivery: warm, conversational, like a friend talking. Keep the words exactly as written.">
+      <label for="chatid">Chat id</label>
+      <input id="chatid" type="text" inputmode="numeric" autocomplete="off" placeholder="-1001234567890">
     </div>
     <div>
       <label for="text">Text</label>
-      <textarea id="text" rows="3" placeholder="اكتب اللي عايز تسمعه بالمصري"></textarea>
+      <textarea id="text" rows="3" placeholder="text to send"></textarea>
     </div>
     <div>
       <label for="replyto">Reply to message id</label>
       <input id="replyto" type="text" inputmode="numeric" autocomplete="off" placeholder="Optional">
     </div>
     <div class="row">
-      <button id="speak">Generate Egyptian voice and send</button>
-      <button id="sendtext" class="ghost">Send as text</button>
+      <button id="sendtext">Send as text</button>
     </div>
     <div id="audio-status" class="status"></div>
   </section>
@@ -187,7 +169,7 @@
         <button id="allowadd" class="ghost">Allow this bot</button>
         <button id="allowclear" class="ghost">Clear</button>
       </div>
-      <p class="hint">A bot is answered only if it is on this list, and it is answered even without a mention. Every other bot stays ignored, so two bots cannot loop unattended. People still need to mention the bot by name. Replies go out as text by default; a voice note is sent only when the message asks for voice.</p>
+      <p class="hint">A bot is answered only if it is on this list, and it is answered even without a mention. Every other bot stays ignored, so two bots cannot loop unattended. People still need to mention the bot by name. A message that starts with صوت: is logged with its full text and left unanswered, for the parent to supply the audio file. Everything else gets a text reply.</p>
       <p class="hint" id="allowlist">Allowlist: empty</p>
     </div>
     <pre id="log" class="log">idle</pre>
@@ -199,19 +181,13 @@
   'use strict';
 
   var TG = 'https://api.telegram.org/bot';
-  var GEMINI = 'https://generativelanguage.googleapis.com/v1beta/interactions';
-  var MODEL = 'gemini-3.8-flash-tts';
 
   var token = '';       // tab memory only
   var geminiKey = '';   // tab memory only
   var botUser = '';     // username from getMe, used to spot mentions
   var allowBots = {};   // lowercase usernames or numeric ids of bots we do answer
-  var lastBotReply = {}; // bot key -> timestamp, loop brake
   var autoOn = false;
   var autoTimer = null;
-  var offset = null;
-  var busy = false;
-  var audioCtx = null;
 
   function $(id) { return document.getElementById(id); }
   function setStatus(el, kind, msg) { el.className = 'status' + (kind ? ' ' + kind : ''); el.textContent = msg || ''; }
@@ -346,240 +322,6 @@
   }
 
   // ---------- Gemini TTS ----------
-
-  function b64ToBytes(b64) {
-    var bin = atob(b64);
-    var out = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-
-  async function geminiTTS(text) {
-    var key = ($('gkey').value || geminiKey || '').trim();
-    if (!key) throw new Error('Add the Gemini API key first.');
-    geminiKey = key;
-    var body = {
-      model: MODEL,
-      input: [{
-        type: 'user_input',
-        content: [{
-          type: 'text',
-          text: text,
-          annotations: [{ type: 'speech_metadata', style: $('style').value.trim() }]
-        }]
-      }],
-      response_format: { type: 'audio' },
-      generation_config: { speech_config: [{ voice: $('voice').value }] }
-    };
-    var res;
-    try {
-      res = await fetch(GEMINI, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify(body),
-        cache: 'no-store'
-      });
-    } catch (e) {
-      throw new Error('Could not reach generativelanguage.googleapis.com: ' + e.message);
-    }
-    if (!res.ok) {
-      var errText = await res.text();
-      throw new Error('Gemini HTTP ' + res.status + ': ' + errText.slice(0, 400));
-    }
-    var data = await res.json();
-    var b64 = null, mime = 'audio/wav';
-    var steps = data.steps || [];
-    steps.forEach(function (s) {
-      if (s.type && s.type !== 'model_output') return;
-      (s.content || []).forEach(function (c) {
-        if (c.type === 'audio' && c.data) { b64 = c.data; mime = c.mime_type || c.mimeType || mime; }
-      });
-    });
-    if (!b64) throw new Error('Gemini returned no audio. Top-level keys: ' + Object.keys(data).join(', '));
-    return { bytes: b64ToBytes(b64), mime: mime };
-  }
-
-  function ensureAudioCtx() {
-    if (!audioCtx) {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AC();
-    }
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    return audioCtx;
-  }
-
-  // ---------- WAV -> OGG/Opus, so Telegram shows a real voice note ----------
-  // This Chrome cannot record OGG with MediaRecorder, so encode Opus with WebCodecs
-  // and mux it into an Ogg container here.
-
-  function oggCrc32(bytes) {
-    var crc = 0;
-    for (var i = 0; i < bytes.length; i++) {
-      crc ^= bytes[i] << 24;
-      for (var j = 0; j < 8; j++) {
-        crc = (crc & 0x80000000) ? ((crc << 1) ^ 0x04c11db7) : (crc << 1);
-        crc = crc >>> 0;
-      }
-    }
-    return crc >>> 0;
-  }
-  function le32(n) { return [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]; }
-  function le64(n) { var a = [], v = n; for (var i = 0; i < 8; i++) { a.push(v % 256); v = Math.floor(v / 256); } return a; }
-
-  function oggPage(headerType, granule, serial, seq, packets) {
-    var segs = [], data = [];
-    packets.forEach(function (p) {
-      var remaining = p.length, off = 0;
-      while (remaining >= 255) { segs.push(255); off += 255; remaining -= 255; }
-      segs.push(remaining);
-      for (var i = 0; i < p.length; i++) data.push(p[i]);
-    });
-    var page = [79, 103, 103, 83, 0, headerType]
-      .concat(le64(granule), le32(serial), le32(seq), le32(0), [segs.length], segs, data);
-    var c = le32(oggCrc32(page));
-    page[22] = c[0]; page[23] = c[1]; page[24] = c[2]; page[25] = c[3];
-    return page;
-  }
-
-  function opusHeadPacket(channels, preSkip, sampleRate) {
-    return [79, 112, 117, 115, 72, 101, 97, 100, 1, channels]
-      .concat([preSkip & 255, (preSkip >> 8) & 255], le32(sampleRate), [0, 0, 0]);
-  }
-
-  function opusTagsPacket(vendor) {
-    var v = [];
-    for (var i = 0; i < vendor.length; i++) v.push(vendor.charCodeAt(i) & 255);
-    return [79, 112, 117, 115, 84, 97, 103, 115].concat(le32(v.length), v, le32(0));
-  }
-
-  async function encodeOggOpus(audioBuffer, bitrate) {
-    var SR = 48000;
-    var frames = Math.ceil(audioBuffer.duration * SR);
-    var off = new OfflineAudioContext(1, frames, SR);
-    var src = off.createBufferSource();
-    src.buffer = audioBuffer;
-    src.connect(off.destination);
-    src.start();
-    var rendered = await off.startRendering();
-    var pcm = rendered.getChannelData(0);
-
-    var chunks = [];
-    var encErr = null;
-    var encoder = new AudioEncoder({
-      output: function (chunk) {
-        var buf = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(buf);
-        chunks.push({ data: buf, dur: chunk.duration });
-      },
-      error: function (e) { encErr = e; }
-    });
-    encoder.configure({ codec: 'opus', sampleRate: SR, numberOfChannels: 1, bitrate: bitrate || 32000 });
-
-    var FRAME = 960;
-    for (var i = 0; i < pcm.length; i += FRAME) {
-      var slice = pcm.subarray(i, Math.min(i + FRAME, pcm.length));
-      var ad = new AudioData({
-        format: 'f32-planar',
-        sampleRate: SR,
-        numberOfFrames: slice.length,
-        numberOfChannels: 1,
-        timestamp: Math.round(i * 1e6 / SR),
-        data: new Float32Array(slice)
-      });
-      encoder.encode(ad);
-      ad.close();
-    }
-    await encoder.flush();
-    encoder.close();
-    if (encErr) throw new Error('Opus encode failed: ' + encErr.message);
-    if (!chunks.length) throw new Error('Opus encoder produced no packets');
-
-    var serial = (Math.random() * 0xffffffff) >>> 0;
-    var pages = [];
-    pages.push(oggPage(0x02, 0, serial, 0, [opusHeadPacket(1, 312, SR)]));
-    pages.push(oggPage(0x00, 0, serial, 1, [opusTagsPacket('telegram-voice-console')]));
-    var seq = 2, granule = 312;
-    chunks.forEach(function (c) {
-      granule += c.dur ? Math.round(c.dur * SR / 1e6) : FRAME;
-      pages.push(oggPage(0x00, granule, serial, seq++, [Array.prototype.slice.call(c.data)]));
-    });
-    pages.push(oggPage(0x04, granule, serial, seq++, []));
-
-    var total = 0;
-    pages.forEach(function (p) { total += p.length; });
-    var ogg = new Uint8Array(total), o = 0;
-    pages.forEach(function (p) { ogg.set(p, o); o += p.length; });
-    return ogg;
-  }
-
-  async function toOgg(bytes) {
-    var ctx = ensureAudioCtx();
-    var buf = await new Promise(function (resolve, reject) {
-      ctx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), resolve, reject);
-    });
-    var ogg = await encodeOggOpus(buf, 32000);
-    return new Blob([ogg], { type: 'audio/ogg' });
-  }
-
-  async function sendVoiceBlob(blob, chatId, replyTo) {
-    var fd = new FormData();
-    fd.append('chat_id', chatId);
-    fd.append('voice', blob, 'reply.ogg');
-    if (replyTo) fd.append('reply_to_message_id', replyTo);
-    var res;
-    try {
-      res = await fetch(TG + token + '/sendVoice', { method: 'POST', body: fd, cache: 'no-store' });
-    } catch (e) {
-      throw new Error('Could not reach api.telegram.org: ' + e.message);
-    }
-    var data;
-    try { data = await res.json(); } catch (e) { throw new Error('sendVoice HTTP ' + res.status + ' with a non-JSON reply'); }
-    if (!data.ok) throw new Error('sendVoice: ' + (data.description || 'failed') + (data.error_code ? ' (' + data.error_code + ')' : ''));
-    return data.result;
-  }
-
-  async function sendWavFallback(bytes, chatId, replyTo) {
-    var fd = new FormData();
-    fd.append('chat_id', chatId);
-    fd.append('audio', new Blob([bytes], { type: 'audio/wav' }), 'reply.wav');
-    if (replyTo) fd.append('reply_to_message_id', replyTo);
-    var res = await fetch(TG + token + '/sendAudio', { method: 'POST', body: fd, cache: 'no-store' });
-    var data = await res.json();
-    if (!data.ok) throw new Error('sendAudio: ' + (data.description || 'failed'));
-    return data.result;
-  }
-
-  // Generate the Egyptian clip and post it. Returns a short human summary.
-  async function speakTo(chatId, text, replyTo) {
-    var t0 = Date.now();
-    var audio = await geminiTTS(text);
-    var t1 = Date.now();
-    var msg;
-    try {
-      var ogg = await toOgg(audio.bytes);
-      msg = await sendVoiceBlob(ogg, chatId, replyTo);
-      return { kind: 'voice note', message_id: msg.message_id, chat: msg.chat.id, geminiMs: t1 - t0, sendMs: Date.now() - t1, bytes: ogg.size };
-    } catch (convErr) {
-      msg = await sendWavFallback(audio.bytes, chatId, replyTo);
-      return { kind: 'audio file (voice conversion failed: ' + convErr.message + ')', message_id: msg.message_id, chat: msg.chat.id, geminiMs: t1 - t0, sendMs: Date.now() - t1, bytes: audio.bytes.length };
-    }
-  }
-
-  async function speakAndSend() {
-    if (!token) { setStatus($('audio-status'), 'err', 'Connect the bot first.'); return; }
-    var chat = $('chatid').value.trim();
-    var text = $('text').value.trim();
-    if (!chat) { setStatus($('audio-status'), 'err', 'Set a chat id.'); return; }
-    if (!text) { setStatus($('audio-status'), 'err', 'Type the text first.'); return; }
-    setStatus($('audio-status'), '', 'Generating with ' + MODEL + ' (' + $('voice').value + ')...');
-    try {
-      var r = await speakTo(chat, text, $('replyto').value.trim());
-      setStatus($('audio-status'), 'ok', 'Sent ' + r.kind + ', message_id ' + r.message_id + ' in ' + r.chat +
-        ' - Gemini ' + r.geminiMs + 'ms, send ' + r.sendMs + 'ms, ' + r.bytes + ' bytes.');
-    } catch (e) {
-      setStatus($('audio-status'), 'err', e.message);
-    }
-  }
 
   async function sendFile(method) {
     if (!token) { setStatus($('file-status'), 'err', 'Connect the bot first.'); return; }
@@ -745,21 +487,12 @@
     return { text: text, model: 'gemini-flash' };
   }
 
-  // Text by default, voice only when the message asks for it.
+  // A صوت: payload is never generated here. It is logged for the parent and left unanswered.
   async function answerMessage(chatId, replyTo, payload) {
     var vp = voicePayload(payload);
     if (vp) {
-      try {
-        var r = await speakTo(chatId, vp, replyTo);
-        return { kind: r.kind, message_id: r.message_id, voice: true, geminiMs: r.geminiMs, sendMs: r.sendMs };
-      } catch (e) {
-        var msg = String(e.message || '');
-        var quota = msg.indexOf('429') !== -1 || msg.toLowerCase().indexOf('rate limit') !== -1;
-        var line = 'مش قادر أبعت صوت دلوقتي، خد النص:\n' + vp;
-        log('voice failed, sending the text instead: ' + msg.slice(0, 200));
-        var tf = await replyText(chatId, replyTo, line);
-        return { kind: 'text', message_id: tf.message_id, voice: false, model: quota ? 'voice-quota-fallback' : 'voice-error-fallback', text: line };
-      }
+      log('VOICE PAYLOAD NEEDS A FILE: chat ' + chatId + ' reply_to ' + replyTo + ' text: ' + vp);
+      return { kind: 'none', message_id: null, voice: false, model: 'left-for-parent', text: vp };
     }
     var model = 'gemini';
     var body;
@@ -793,7 +526,6 @@
     if (from.is_bot) {
       var bkey = (from.username || '').toLowerCase();
       if (!(allowBots[bkey] || allowBots[String(from.id)])) { log('skip, bot not on the allowlist'); return; }
-      var now = Date.now();
       // No time-based brake: every message gets an answer, in order. The allowlist is the loop guard.
       var bspoken = txt.replace(new RegExp('@' + (botUser || 'x'), 'ig'), '').replace(/^\s*\/task\b/i, '').trim();
       if (!bspoken) { log('skip, empty text'); return; }
@@ -801,9 +533,8 @@
       budget.left--;
       try {
         var br = await answerMessage(String(m.chat.id), String(m.message_id), bspoken);
-        lastBotReply[bkey] = Date.now();
         markAnswered(m.message_id);
-        log('out ' + (br.voice ? 'voice' : 'text') + ' path=' + (br.voice ? 'voice' : 'text') + (br.voice ? ' gemini ' + br.geminiMs + 'ms send ' + br.sendMs + 'ms' : ' model=' + br.model + ' said: ' + br.text) + ' message_id ' + br.message_id);
+        log(br.kind === 'none' ? 'left unanswered, waiting for a file' : 'out text path=text model=' + br.model + ' said: ' + br.text + ' message_id ' + br.message_id);
       } catch (e) {
         markAnswered(m.message_id);
         log('err ' + e.message);
@@ -821,7 +552,7 @@
     try {
       var r = await answerMessage(String(m.chat.id), String(m.message_id), spoken);
       markAnswered(m.message_id);
-      log('out ' + (r.voice ? 'voice' : 'text') + ' path=' + (r.voice ? 'voice' : 'text') + (r.voice ? ' gemini ' + r.geminiMs + 'ms send ' + r.sendMs + 'ms' : ' model=' + r.model + ' said: ' + r.text) + ' message_id ' + r.message_id);
+      log(r.kind === 'none' ? 'left unanswered, waiting for a file' : 'out text path=text model=' + r.model + ' said: ' + r.text + ' message_id ' + r.message_id);
     } catch (e) {
       markAnswered(m.message_id);
       log('err ' + e.message);
@@ -860,7 +591,6 @@
       log('need the bot token and the Gemini key first');
       return;
     }
-    ensureAudioCtx();
     autoOn = true;
     try {
       log('auto on, replaying the pending backlog');
@@ -887,7 +617,6 @@
   $('connect').addEventListener('click', connect);
   $('refresh').addEventListener('click', loadChats);
   $('checkg').addEventListener('click', checkGemini);
-  $('speak').addEventListener('click', function () { ensureAudioCtx(); speakAndSend(); });
   $('allowadd').addEventListener('click', addAllow);
   $('allow').addEventListener('keydown', function (e) { if (e.key === 'Enter') addAllow(); });
   $('allowclear').addEventListener('click', function () {
