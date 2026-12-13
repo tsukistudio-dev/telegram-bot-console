@@ -178,7 +178,7 @@
         <button id="allowadd" class="ghost">Allow this bot</button>
         <button id="allowclear" class="ghost">Clear</button>
       </div>
-      <p class="hint">A bot is answered only if it is on this list, and it is answered even without a mention. Every other bot stays ignored, so two bots cannot loop unattended. People still need to mention the bot by name.</p>
+      <p class="hint">A bot is answered only if it is on this list, and it is answered even without a mention. Every other bot stays ignored, so two bots cannot loop unattended. People still need to mention the bot by name. Replies go out as text by default; a voice note is sent only when the message asks for voice.</p>
       <p class="hint" id="allowlist">Allowlist: empty</p>
     </div>
     <pre id="log" class="log">idle</pre>
@@ -641,6 +641,30 @@
     if (keys.length > 800) keys.slice(0, 200).forEach(function (k) { delete answered[k]; });
   }
 
+  var VOICE_RE = /(صوت|بصوت|صوتي|سمّعني|سمعني|voice|audio)/i;
+
+  function wantsVoice(text) { return VOICE_RE.test(String(text || '')); }
+
+  async function replyText(chatId, replyTo, text) {
+    var sent = await tg('sendMessage', {
+      chat_id: chatId,
+      text: text,
+      reply_to_message_id: replyTo || null,
+      disable_web_page_preview: 'true'
+    }, false);
+    return { kind: 'text', message_id: sent.message_id };
+  }
+
+  // Text by default, voice only when the message asks for it.
+  async function answerMessage(chatId, replyTo, payload) {
+    if (wantsVoice(payload)) {
+      var r = await speakTo(chatId, payload, replyTo);
+      return { kind: r.kind, message_id: r.message_id, voice: true, geminiMs: r.geminiMs, sendMs: r.sendMs };
+    }
+    var t = await replyText(chatId, replyTo, 'وصلني: ' + payload);
+    return { kind: 'text', message_id: t.message_id, voice: false };
+  }
+
   async function handleUpdate(u, tag, budget) {
     var m = u.message || u.channel_post || u.edited_message;
     if (!m || !m.chat) return;
@@ -662,10 +686,10 @@
       if (budget.left <= 0) { log('skip, backlog reply cap reached'); return; }
       budget.left--;
       try {
-        var br = await speakTo(String(m.chat.id), bspoken, String(m.message_id));
+        var br = await answerMessage(String(m.chat.id), String(m.message_id), bspoken);
         lastBotReply[bkey] = Date.now();
         markAnswered(m.message_id);
-        log('out ' + br.kind + ' message_id ' + br.message_id + ' in ' + br.geminiMs + 'ms gemini + ' + br.sendMs + 'ms send');
+        log('out ' + (br.voice ? 'voice' : 'text') + ' message_id ' + br.message_id + ' path=' + (br.voice ? 'voice' : 'text') + (br.voice ? ' gemini ' + br.geminiMs + 'ms send ' + br.sendMs + 'ms' : ''));
       } catch (e) {
         markAnswered(m.message_id);
         log('err ' + e.message);
@@ -681,9 +705,9 @@
     if (budget.left <= 0) { log('skip, backlog reply cap reached'); return; }
     budget.left--;
     try {
-      var r = await speakTo(String(m.chat.id), spoken, String(m.message_id));
+      var r = await answerMessage(String(m.chat.id), String(m.message_id), spoken);
       markAnswered(m.message_id);
-      log('out ' + r.kind + ' message_id ' + r.message_id + ' in ' + r.geminiMs + 'ms gemini + ' + r.sendMs + 'ms send');
+      log('out ' + (r.voice ? 'voice' : 'text') + ' message_id ' + r.message_id + ' path=' + (r.voice ? 'voice' : 'text') + (r.voice ? ' gemini ' + r.geminiMs + 'ms send ' + r.sendMs + 'ms' : ''));
     } catch (e) {
       markAnswered(m.message_id);
       log('err ' + e.message);
