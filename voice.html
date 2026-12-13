@@ -630,59 +630,86 @@
 
   // ---------- auto reply ----------
 
+  var answered = {};    // message ids answered by this tab, so a replay never double-replies
+  var nextOffset = null; // first update id we have not handled yet
+  var BACKLOG_CAP = 10;
+
+  function markAnswered(id) {
+    if (!id) return;
+    answered[id] = true;
+    var keys = Object.keys(answered);
+    if (keys.length > 800) keys.slice(0, 200).forEach(function (k) { delete answered[k]; });
+  }
+
+  async function handleUpdate(u, tag, budget) {
+    var m = u.message || u.channel_post || u.edited_message;
+    if (!m || !m.chat) return;
+    var from = m.from || {};
+    var who = (from.username ? '@' + from.username : (from.first_name || 'unknown')) + ' (id ' + (from.id || '?') + (from.is_bot ? ', bot' : '') + ')';
+    var age = Math.round(Date.now() / 1000 - (m.date || 0));
+    var txt = String(m.text || '');
+    log(tag + who + ' chat ' + m.chat.id + ' id ' + m.message_id + ' age ' + age + 's: ' + txt.slice(0, 80));
+
+    if (m.message_id && answered[m.message_id]) { log('skip, already answered id ' + m.message_id); return; }
+
+    if (from.is_bot) {
+      var bkey = (from.username || '').toLowerCase();
+      if (!(allowBots[bkey] || allowBots[String(from.id)])) { log('skip, bot not on the allowlist'); return; }
+      var now = Date.now();
+      if (lastBotReply[bkey] && now - lastBotReply[bkey] < 15000) { log('skip, answered this bot less than 15s ago'); return; }
+      var bspoken = txt.replace(new RegExp('@' + (botUser || 'x'), 'ig'), '').trim();
+      if (!bspoken) { log('skip, empty text'); return; }
+      if (budget.left <= 0) { log('skip, backlog reply cap reached'); return; }
+      budget.left--;
+      try {
+        var br = await speakTo(String(m.chat.id), bspoken, String(m.message_id));
+        lastBotReply[bkey] = Date.now();
+        markAnswered(m.message_id);
+        log('out ' + br.kind + ' message_id ' + br.message_id + ' in ' + br.geminiMs + 'ms gemini + ' + br.sendMs + 'ms send');
+      } catch (e) {
+        markAnswered(m.message_id);
+        log('err ' + e.message);
+      }
+      return;
+    }
+
+    if (!txt) { log('skip, not text'); return; }
+    var uname = botUser || '';
+    if (!uname || txt.toLowerCase().indexOf('@' + uname) === -1) { log('skip, no mention'); return; }
+    var spoken = txt.replace(new RegExp('@' + uname, 'ig'), '').trim();
+    if (!spoken) { log('skip, mention only'); return; }
+    if (budget.left <= 0) { log('skip, backlog reply cap reached'); return; }
+    budget.left--;
+    try {
+      var r = await speakTo(String(m.chat.id), spoken, String(m.message_id));
+      markAnswered(m.message_id);
+      log('out ' + r.kind + ' message_id ' + r.message_id + ' in ' + r.geminiMs + 'ms gemini + ' + r.sendMs + 'ms send');
+    } catch (e) {
+      markAnswered(m.message_id);
+      log('err ' + e.message);
+    }
+  }
+
+  // Read every pending update in order and handle each one. The offset only moves
+  // past an update after it has been handled, so nothing is confirmed unprocessed.
+  async function pollOnce(tag, budget) {
+    var q = { limit: 100, timeout: 0 };
+    if (nextOffset !== null) q.offset = nextOffset;
+    var updates = await tg('getUpdates', q, true);
+    if (!updates.length) { if (nextOffset === null) nextOffset = 0; return 0; }
+    updates.sort(function (a, b) { return a.update_id - b.update_id; });
+    for (var i = 0; i < updates.length; i++) {
+      await handleUpdate(updates[i], tag, budget);
+      nextOffset = updates[i].update_id + 1;
+    }
+    return updates.length;
+  }
+
   async function autoLoop() {
     if (!autoOn) return;
     if (!token || !($('gkey').value || geminiKey)) { log('auto stopped: need both keys'); stopAuto(); return; }
     try {
-      var updates = await tg('getUpdates', { offset: offset === null ? undefined : offset, limit: 20, timeout: 0 }, true);
-      for (var i = 0; i < updates.length; i++) {
-        var u = updates[i];
-        offset = u.update_id + 1;
-        var m = u.message;
-        if (!m || !m.text) continue;
-        if (m.from && m.from.is_bot) {
-          var bname = (m.from.username ? '@' + m.from.username : '') || m.from.first_name || 'bot';
-          log('in  bot ' + bname + ' (id ' + m.from.id + ') chat ' + m.chat.id + ': ' + String(m.text || '').slice(0, 80));
-          var bkey = (m.from.username || '').toLowerCase();
-          var allowed = allowBots[bkey] || allowBots[String(m.from.id)];
-          if (!allowed) { log('skip, bot not on the allowlist'); continue; }
-          var now = Date.now();
-          if (lastBotReply[bkey] && now - lastBotReply[bkey] < 15000) {
-            log('skip, answered this bot less than 15s ago');
-            continue;
-          }
-          var bspoken = String(m.text || '').replace(new RegExp('@' + (botUser || 'x'), 'ig'), '').trim();
-          if (!bspoken) { log('skip, empty text'); continue; }
-          busy = true;
-          try {
-            var br = await speakTo(String(m.chat.id), bspoken, String(m.message_id));
-            lastBotReply[bkey] = Date.now();
-            log('out ' + br.kind + ' message_id ' + br.message_id + ' in ' + br.geminiMs + 'ms gemini + ' + br.sendMs + 'ms send');
-          } catch (e) {
-            log('err ' + e.message);
-          }
-          busy = false;
-          continue;
-        }
-        var txt = m.text;
-        log('in  ' + ((m.from && (m.from.username ? '@' + m.from.username : m.from.first_name)) || 'unknown') + ' (id ' + (m.from ? m.from.id : '?') + ') chat ' + m.chat.id + ': ' + txt.slice(0, 80));
-        var uname = botUser || '';
-        if (!uname || txt.toLowerCase().indexOf('@' + uname) === -1) {
-          log('skip, no mention: ' + txt.slice(0, 60));
-          continue;
-        }
-        var spoken = txt.replace(new RegExp('@' + uname, 'ig'), '').trim();
-        if (!spoken) { log('skip, mention only'); continue; }
-        log('in  ' + chatTitle(m.chat) + ' (' + m.chat.id + '): ' + spoken.slice(0, 80));
-        busy = true;
-        try {
-          var r = await speakTo(String(m.chat.id), spoken, String(m.message_id));
-          log('out ' + r.kind + ' message_id ' + r.message_id + ' in ' + r.geminiMs + 'ms gemini + ' + r.sendMs + 'ms send');
-        } catch (e) {
-          log('err ' + e.message);
-        }
-        busy = false;
-      }
+      await pollOnce('in  ', { left: 5 });
     } catch (e) {
       log('poll err ' + e.message);
     }
@@ -697,34 +724,12 @@
     }
     ensureAudioCtx();
     autoOn = true;
-    // Do not answer the whole backlog, but do not drop a mention he just posted either.
     try {
-      var last = await tg('getUpdates', { offset: -1, limit: 1, timeout: 0 }, true);
-      offset = last.length ? last[0].update_id + 1 : 0;
-      log('auto on, listening from now');
-      var u = last.length ? last[0] : null;
-      var m = u && u.message;
-      if (m && m.text && !(m.from && m.from.is_bot)) {
-        var age = Math.round(Date.now() / 1000 - (m.date || 0));
-        var uname = botUser || '';
-        var mentioned = uname && m.text.toLowerCase().indexOf('@' + uname) !== -1;
-        if (mentioned && age <= 300) {
-          var spoken = m.text.replace(new RegExp('@' + uname, 'ig'), '').trim();
-          log('recent mention ' + age + 's old, answering it');
-          if (spoken) {
-            try {
-              var r = await speakTo(String(m.chat.id), spoken, String(m.message_id));
-              log('out ' + r.kind + ' message_id ' + r.message_id + ' in ' + r.geminiMs + 'ms gemini + ' + r.sendMs + 'ms send');
-            } catch (e) {
-              log('err ' + e.message);
-            }
-          }
-        } else if (m.text) {
-          log('last message ' + age + 's old, left alone');
-        }
-      }
+      log('auto on, replaying the pending backlog');
+      var n = await pollOnce('backlog ', { left: BACKLOG_CAP });
+      log('backlog done, ' + n + ' update(s) seen; listening');
     } catch (e) {
-      log('auto start err ' + e.message);
+      log('backlog err ' + e.message);
       autoOn = false;
       $('auto').checked = false;
       return;
