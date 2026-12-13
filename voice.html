@@ -648,7 +648,7 @@
     var who = (from.username ? '@' + from.username : (from.first_name || 'unknown')) + ' (id ' + (from.id || '?') + (from.is_bot ? ', bot' : '') + ')';
     var age = Math.round(Date.now() / 1000 - (m.date || 0));
     var txt = String(m.text || '');
-    log(tag + who + ' chat ' + m.chat.id + ' id ' + m.message_id + ' age ' + age + 's: ' + txt.slice(0, 80));
+    log(tag + who + ' chat ' + m.chat.id + ' id ' + m.message_id + ' age ' + age + 's: ' + txt);
 
     if (m.message_id && answered[m.message_id]) { log('skip, already answered id ' + m.message_id); return; }
 
