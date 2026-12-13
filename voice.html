@@ -367,29 +367,117 @@
     return audioCtx;
   }
 
-  // WAV bytes -> OGG/Opus blob, so Telegram shows a real voice note.
+  // ---------- WAV -> OGG/Opus, so Telegram shows a real voice note ----------
+  // This Chrome cannot record OGG with MediaRecorder, so encode Opus with WebCodecs
+  // and mux it into an Ogg container here.
+
+  function oggCrc32(bytes) {
+    var crc = 0;
+    for (var i = 0; i < bytes.length; i++) {
+      crc ^= bytes[i] << 24;
+      for (var j = 0; j < 8; j++) {
+        crc = (crc & 0x80000000) ? ((crc << 1) ^ 0x04c11db7) : (crc << 1);
+        crc = crc >>> 0;
+      }
+    }
+    return crc >>> 0;
+  }
+  function le32(n) { return [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]; }
+  function le64(n) { var a = [], v = n; for (var i = 0; i < 8; i++) { a.push(v % 256); v = Math.floor(v / 256); } return a; }
+
+  function oggPage(headerType, granule, serial, seq, packets) {
+    var segs = [], data = [];
+    packets.forEach(function (p) {
+      var remaining = p.length, off = 0;
+      while (remaining >= 255) { segs.push(255); off += 255; remaining -= 255; }
+      segs.push(remaining);
+      for (var i = 0; i < p.length; i++) data.push(p[i]);
+    });
+    var page = [79, 103, 103, 83, 0, headerType]
+      .concat(le64(granule), le32(serial), le32(seq), le32(0), [segs.length], segs, data);
+    var c = le32(oggCrc32(page));
+    page[22] = c[0]; page[23] = c[1]; page[24] = c[2]; page[25] = c[3];
+    return page;
+  }
+
+  function opusHeadPacket(channels, preSkip, sampleRate) {
+    return [79, 112, 117, 115, 72, 101, 97, 100, 1, channels]
+      .concat([preSkip & 255, (preSkip >> 8) & 255], le32(sampleRate), [0, 0, 0]);
+  }
+
+  function opusTagsPacket(vendor) {
+    var v = [];
+    for (var i = 0; i < vendor.length; i++) v.push(vendor.charCodeAt(i) & 255);
+    return [79, 112, 117, 115, 84, 97, 103, 115].concat(le32(v.length), v, le32(0));
+  }
+
+  async function encodeOggOpus(audioBuffer, bitrate) {
+    var SR = 48000;
+    var frames = Math.ceil(audioBuffer.duration * SR);
+    var off = new OfflineAudioContext(1, frames, SR);
+    var src = off.createBufferSource();
+    src.buffer = audioBuffer;
+    src.connect(off.destination);
+    src.start();
+    var rendered = await off.startRendering();
+    var pcm = rendered.getChannelData(0);
+
+    var chunks = [];
+    var encErr = null;
+    var encoder = new AudioEncoder({
+      output: function (chunk) {
+        var buf = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(buf);
+        chunks.push({ data: buf, dur: chunk.duration });
+      },
+      error: function (e) { encErr = e; }
+    });
+    encoder.configure({ codec: 'opus', sampleRate: SR, numberOfChannels: 1, bitrate: bitrate || 32000 });
+
+    var FRAME = 960;
+    for (var i = 0; i < pcm.length; i += FRAME) {
+      var slice = pcm.subarray(i, Math.min(i + FRAME, pcm.length));
+      var ad = new AudioData({
+        format: 'f32-planar',
+        sampleRate: SR,
+        numberOfFrames: slice.length,
+        numberOfChannels: 1,
+        timestamp: Math.round(i * 1e6 / SR),
+        data: new Float32Array(slice)
+      });
+      encoder.encode(ad);
+      ad.close();
+    }
+    await encoder.flush();
+    encoder.close();
+    if (encErr) throw new Error('Opus encode failed: ' + encErr.message);
+    if (!chunks.length) throw new Error('Opus encoder produced no packets');
+
+    var serial = (Math.random() * 0xffffffff) >>> 0;
+    var pages = [];
+    pages.push(oggPage(0x02, 0, serial, 0, [opusHeadPacket(1, 312, SR)]));
+    pages.push(oggPage(0x00, 0, serial, 1, [opusTagsPacket('telegram-voice-console')]));
+    var seq = 2, granule = 312;
+    chunks.forEach(function (c) {
+      granule += c.dur ? Math.round(c.dur * SR / 1e6) : FRAME;
+      pages.push(oggPage(0x00, granule, serial, seq++, [Array.prototype.slice.call(c.data)]));
+    });
+    pages.push(oggPage(0x04, granule, serial, seq++, []));
+
+    var total = 0;
+    pages.forEach(function (p) { total += p.length; });
+    var ogg = new Uint8Array(total), o = 0;
+    pages.forEach(function (p) { ogg.set(p, o); o += p.length; });
+    return ogg;
+  }
+
   async function toOgg(bytes) {
     var ctx = ensureAudioCtx();
     var buf = await new Promise(function (resolve, reject) {
       ctx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), resolve, reject);
     });
-    if (typeof MediaRecorder === 'undefined') throw new Error('MediaRecorder unavailable');
-    var mt = ['audio/ogg;codecs=opus', 'audio/ogg'].filter(function (m) { return MediaRecorder.isTypeSupported(m); })[0];
-    if (!mt) throw new Error('This browser cannot record OGG/Opus');
-    var dest = ctx.createMediaStreamDestination();
-    var src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(dest);
-    var rec = new MediaRecorder(dest.stream, { mimeType: mt, audioBitsPerSecond: 32000 });
-    var chunks = [];
-    rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
-    var stopped = new Promise(function (r) { rec.onstop = r; });
-    rec.start();
-    src.start();
-    await new Promise(function (r) { src.onended = r; });
-    rec.stop();
-    await stopped;
-    return new Blob(chunks, { type: 'audio/ogg' });
+    var ogg = await encodeOggOpus(buf, 32000);
+    return new Blob([ogg], { type: 'audio/ogg' });
   }
 
   async function sendVoiceBlob(blob, chatId, replyTo) {
