@@ -612,7 +612,10 @@
         offset = u.update_id + 1;
         var m = u.message;
         if (!m || !m.text) continue;
-        if (m.from && m.from.is_bot) continue;
+        if (m.from && m.from.is_bot) {
+          log('skip, bot message from ' + ((m.from.username ? '@' + m.from.username : '') || m.from.first_name || 'bot') + ' message_id ' + m.message_id);
+          continue;
+        }
         var txt = m.text;
         var uname = botUser || '';
         if (!uname || txt.toLowerCase().indexOf('@' + uname) === -1) {
