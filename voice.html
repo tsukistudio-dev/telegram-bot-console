@@ -169,8 +169,8 @@
     <div class="list-head">
       <strong>Auto reply while this tab is open</strong>
     </div>
-    <p class="note">Every text message that reaches the bot gets an Egyptian voice reply in the same chat. Messages from bots are ignored. Nothing runs after you close the tab.</p>
-    <label class="switch"><input id="auto" type="checkbox"> Reply automatically to new messages</label>
+    <p class="note">Only messages that mention the bot by name get a reply, and messages from bots are ignored. Nothing runs after you close the tab.</p>
+    <label class="switch"><input id="auto" type="checkbox"> Reply automatically when the bot is mentioned</label>
     <pre id="log" class="log">idle</pre>
   </section>
 </div>
@@ -185,6 +185,7 @@
 
   var token = '';       // tab memory only
   var geminiKey = '';   // tab memory only
+  var botUser = '';     // username from getMe, used to spot mentions
   var autoOn = false;
   var autoTimer = null;
   var offset = null;
@@ -251,6 +252,7 @@
       $('bot-username').textContent = '@' + (me.username || '-');
       $('bot-name').textContent = me.first_name || '-';
       $('bot-id').textContent = me.id;
+      botUser = (me.username || '').toLowerCase();
       $('bot').classList.remove('hidden');
       setStatus($('status'), 'ok', 'Connected to @' + (me.username || me.id) + '.');
       await loadChats();
@@ -316,7 +318,9 @@
   }
 
   async function geminiTTS(text) {
-    if (!geminiKey) throw new Error('Add the Gemini API key first.');
+    var key = ($('gkey').value || geminiKey || '').trim();
+    if (!key) throw new Error('Add the Gemini API key first.');
+    geminiKey = key;
     var body = {
       model: MODEL,
       input: [{
@@ -334,7 +338,7 @@
     try {
       res = await fetch(GEMINI, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': geminiKey },
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify(body),
         cache: 'no-store'
       });
@@ -600,7 +604,7 @@
 
   async function autoLoop() {
     if (!autoOn) return;
-    if (!token || !geminiKey) { log('auto stopped: need both keys'); stopAuto(); return; }
+    if (!token || !($('gkey').value || geminiKey)) { log('auto stopped: need both keys'); stopAuto(); return; }
     try {
       var updates = await tg('getUpdates', { offset: offset === null ? undefined : offset, limit: 20, timeout: 0 }, true);
       for (var i = 0; i < updates.length; i++) {
@@ -609,10 +613,18 @@
         var m = u.message;
         if (!m || !m.text) continue;
         if (m.from && m.from.is_bot) continue;
-        log('in  ' + chatTitle(m.chat) + ' (' + m.chat.id + '): ' + m.text.slice(0, 80));
+        var txt = m.text;
+        var uname = botUser || '';
+        if (!uname || txt.toLowerCase().indexOf('@' + uname) === -1) {
+          log('skip, no mention: ' + txt.slice(0, 60));
+          continue;
+        }
+        var spoken = txt.replace(new RegExp('@' + uname, 'ig'), '').trim();
+        if (!spoken) { log('skip, mention only'); continue; }
+        log('in  ' + chatTitle(m.chat) + ' (' + m.chat.id + '): ' + spoken.slice(0, 80));
         busy = true;
         try {
-          var r = await speakTo(String(m.chat.id), m.text, String(m.message_id));
+          var r = await speakTo(String(m.chat.id), spoken, String(m.message_id));
           log('out ' + r.kind + ' message_id ' + r.message_id + ' in ' + r.geminiMs + 'ms gemini + ' + r.sendMs + 'ms send');
         } catch (e) {
           log('err ' + e.message);
@@ -626,7 +638,7 @@
   }
 
   async function startAuto() {
-    if (!token || !geminiKey) {
+    if (!token || !($('gkey').value || geminiKey)) {
       $('auto').checked = false;
       log('need the bot token and the Gemini key first');
       return;
