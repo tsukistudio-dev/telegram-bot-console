@@ -794,7 +794,7 @@
       var bkey = (from.username || '').toLowerCase();
       if (!(allowBots[bkey] || allowBots[String(from.id)])) { log('skip, bot not on the allowlist'); return; }
       var now = Date.now();
-      if (lastBotReply[bkey] && now - lastBotReply[bkey] < 15000) { log('skip, answered this bot less than 15s ago'); return; }
+      // No time-based brake: every message gets an answer, in order. The allowlist is the loop guard.
       var bspoken = txt.replace(new RegExp('@' + (botUser || 'x'), 'ig'), '').replace(/^\s*\/task\b/i, '').trim();
       if (!bspoken) { log('skip, empty text'); return; }
       if (budget.left <= 0) { log('skip, backlog reply cap reached'); return; }
