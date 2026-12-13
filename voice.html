@@ -645,11 +645,32 @@
     }
     ensureAudioCtx();
     autoOn = true;
-    // Start from now: confirm the backlog so old messages are not answered.
+    // Do not answer the whole backlog, but do not drop a mention he just posted either.
     try {
       var last = await tg('getUpdates', { offset: -1, limit: 1, timeout: 0 }, true);
       offset = last.length ? last[0].update_id + 1 : 0;
       log('auto on, listening from now');
+      var u = last.length ? last[0] : null;
+      var m = u && u.message;
+      if (m && m.text && !(m.from && m.from.is_bot)) {
+        var age = Math.round(Date.now() / 1000 - (m.date || 0));
+        var uname = botUser || '';
+        var mentioned = uname && m.text.toLowerCase().indexOf('@' + uname) !== -1;
+        if (mentioned && age <= 300) {
+          var spoken = m.text.replace(new RegExp('@' + uname, 'ig'), '').trim();
+          log('recent mention ' + age + 's old, answering it');
+          if (spoken) {
+            try {
+              var r = await speakTo(String(m.chat.id), spoken, String(m.message_id));
+              log('out ' + r.kind + ' message_id ' + r.message_id + ' in ' + r.geminiMs + 'ms gemini + ' + r.sendMs + 'ms send');
+            } catch (e) {
+              log('err ' + e.message);
+            }
+          }
+        } else if (m.text) {
+          log('last message ' + age + 's old, left alone');
+        }
+      }
     } catch (e) {
       log('auto start err ' + e.message);
       autoOn = false;
