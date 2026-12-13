@@ -164,6 +164,15 @@
     </div>
     <div id="file-status" class="status"></div>
     <div style="margin-top:10px">
+      <label for="b64">Paste base64 audio (OGG/Opus)</label>
+      <textarea id="b64" rows="4" placeholder="base64 of the .ogg file"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="sendb64">Send pasted base64 as voice</button>
+      </div>
+      <p class="hint">Decoded in the page and uploaded straight to Telegram as multipart. No URL, no Gemini.</p>
+      <div id="b64-status" class="status"></div>
+    </div>
+    <div style="margin-top:10px">
       <label for="voiceurl">Hosted OGG/Opus link</label>
       <div class="row">
         <input id="voiceurl" type="text" autocomplete="off" placeholder="https://.../clip.ogg">
@@ -607,6 +616,42 @@
       (r.audio && r.audio.duration ? ' - duration ' + r.audio.duration + 's' : ''));
   }
 
+  async function sendBase64Voice() {
+    if (!token) { setStatus($('b64-status'), 'err', 'Connect the bot first.'); return; }
+    var chat = $('chatid').value.trim();
+    if (!chat) { setStatus($('b64-status'), 'err', 'Set a chat id.'); return; }
+    var raw = $('b64').value.trim();
+    if (!raw) { setStatus($('b64-status'), 'err', 'Paste the base64 first.'); return; }
+    setStatus($('b64-status'), '', 'Decoding ' + raw.length + ' base64 characters...');
+    var bin;
+    try { bin = atob(raw.replace(/\s+/g, '')); } catch (e) { setStatus($('b64-status'), 'err', 'That is not valid base64: ' + e.message); return; }
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var blob = new Blob([bytes], { type: 'audio/ogg' });
+    setStatus($('b64-status'), '', 'Uploading ' + blob.size + ' bytes to Telegram...');
+    var fd = new FormData();
+    fd.append('chat_id', chat);
+    fd.append('voice', blob, 'voice.ogg');
+    if ($('replyto').value.trim()) fd.append('reply_to_message_id', $('replyto').value.trim());
+    var res;
+    try {
+      res = await fetch(TG + token + '/sendVoice', { method: 'POST', body: fd, cache: 'no-store' });
+    } catch (e) {
+      setStatus($('b64-status'), 'err', 'Could not reach api.telegram.org: ' + e.message);
+      return;
+    }
+    var data;
+    try { data = await res.json(); } catch (e) { setStatus($('b64-status'), 'err', 'sendVoice HTTP ' + res.status + ' with a non-JSON reply'); return; }
+    if (!data.ok) {
+      setStatus($('b64-status'), 'err', 'sendVoice: ' + (data.description || 'failed') + (data.error_code ? ' (' + data.error_code + ')' : ''));
+      return;
+    }
+    var r = data.result, v = r.voice || {};
+    setStatus($('b64-status'), 'ok', 'Sent as voice note, message_id ' + r.message_id + ' in ' + r.chat.id +
+      ' - ' + blob.size + ' bytes' + (v.duration ? ', duration ' + v.duration + 's' : '') + (v.mime_type ? ', ' + v.mime_type : ''));
+    log('manual base64 voice message_id ' + r.message_id + ' reply_to ' + ($('replyto').value.trim() || 'none') + ' bytes ' + blob.size);
+  }
+
   async function sendHostedVoice() {
     if (!token) { setStatus($('url-status'), 'err', 'Connect the bot first.'); return; }
     var chat = $('chatid').value.trim();
@@ -888,6 +933,7 @@
   $('sendfilevoice').addEventListener('click', function () { sendFile('sendVoice'); });
   $('sendfileaudio').addEventListener('click', function () { sendFile('sendAudio'); });
   $('sendurl').addEventListener('click', sendHostedVoice);
+  $('sendb64').addEventListener('click', sendBase64Voice);
   $('token').addEventListener('keydown', function (e) { if (e.key === 'Enter') connect(); });
   $('gkey').addEventListener('keydown', function (e) { if (e.key === 'Enter') checkGemini(); });
   $('auto').addEventListener('change', function () {
